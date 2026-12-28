@@ -1,0 +1,52 @@
+name: Track Upstream STK Releases
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  check-upstream:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check latest supertuxkart/stk-code release
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          CURRENT="$(tr -d '[:space:]' < STK_VERSION)"
+          LATEST="$(curl -fsSL https://api.github.com/repos/supertuxkart/stk-code/releases/latest | jq -r '.tag_name')"
+          echo "Current: ${CURRENT}, Latest: ${LATEST}"
+          echo "current=${CURRENT}" >> "$GITHUB_OUTPUT"
+          echo "latest=${LATEST}" >> "$GITHUB_OUTPUT"
+          if [ -n "${LATEST}" ] && [ "${LATEST}" != "null" ] && [ "${LATEST}" != "${CURRENT}" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Open PR for new upstream release
+        if: steps.check.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          LATEST="${{ steps.check.outputs.latest }}"
+          BRANCH="upstream/stk-${LATEST}"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout -B "${BRANCH}"
+          printf '%s\n' "${LATEST}" > STK_VERSION
+          git add STK_VERSION
+          git commit -m "chore: bump SuperTuxKart to ${LATEST}"
+          git push -u origin "${BRANCH}" --force
+          if ! gh pr list --head "${BRANCH}" --state open --json number --jq '.[0].number' | grep -q .; then
+            gh pr create \
+              --title "Bump SuperTuxKart to ${LATEST}" \
+              --body "Automated upstream release check detected SuperTuxKart ${LATEST} (current: ${{ steps.check.outputs.current }}). Merging will publish the updated multi-arch image after CI static, race, and MTU tests pass."
+          fi

@@ -1,0 +1,107 @@
+name: Build, Test & Publish
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      stk_version:
+        description: "Override STK version (defaults to STK_VERSION file)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    outputs:
+      stk_version: ${{ steps.ver.outputs.stk_version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run static unit tests
+        run: |
+          python3 -m unittest discover -s tests -p 'test_*.py' -v
+          bash -n tests/test_server.sh
+
+      - name: Determine STK version
+        id: ver
+        run: |
+          VER="${{ inputs.stk_version }}"
+          if [ -z "${VER}" ]; then
+            VER="$(tr -d '[:space:]' < STK_VERSION)"
+          fi
+          echo "stk_version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "Building STK version: ${VER}"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build test image (linux/amd64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: stk-server:test
+          build-args: |
+            STK_VERSION=${{ steps.ver.outputs.stk_version }}
+            ENET_MTU=1200
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Report image size
+        run: |
+          docker images stk-server:test --format "Image size: {{.Size}}"
+
+      - name: Install tcpdump
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tcpdump
+
+      - name: Run live race & MTU packet-size test
+        run: |
+          chmod +x tests/test_server.sh
+          sudo ./tests/test_server.sh stk-server:test
+
+  publish:
+    needs: test
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push multi-arch image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository }}:latest
+            ghcr.io/${{ github.repository }}:${{ needs.test.outputs.stk_version }}
+            ghcr.io/${{ github.repository }}:${{ needs.test.outputs.stk_version }}-mtu1200
+          build-args: |
+            STK_VERSION=${{ needs.test.outputs.stk_version }}
+            ENET_MTU=1200
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.test.outputs.stk_version }}
+            org.opencontainers.image.description=Slim MTU-1200 patched headless SuperTuxKart LAN server for low-MTU VPNs
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

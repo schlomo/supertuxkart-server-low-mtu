@@ -1,0 +1,16 @@
+services:
+  stk-server:
+    image: ghcr.io/schlomo/supertuxkart-server:latest
+    container_name: stk-server
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /home/stk/.config/supertuxkart
+      - /home/stk/.local/share/supertuxkart
+    ports:
+      - "2759:2759/udp"
+      - "2757:2757/udp"
+    # Optional: override the built-in no-auth config
+    # volumes:
+    #   - ./server_config.xml:/etc/stk/server_config.xml:ro

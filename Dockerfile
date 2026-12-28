@@ -1,0 +1,77 @@
+# syntax=docker/dockerfile:1
+FROM debian:bookworm-slim AS builder
+
+ARG STK_VERSION=1.5
+ARG ENET_MTU=1200
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl jq xz-utils \
+    build-essential cmake pkg-config \
+    libcurl4-openssl-dev libssl-dev zlib1g-dev libsqlite3-dev \
+ && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+RUN set -eux; \
+    SRC_URL="$(curl -fsSL "https://api.github.com/repos/supertuxkart/stk-code/releases/tags/${STK_VERSION}" \
+      | jq -r '.assets[] | select(.name | test("src\\.tar\\.(xz|gz|bz2)$"; "i")) | .browser_download_url' \
+      | head -n 1)"; \
+    if [ -z "${SRC_URL}" ]; then \
+      SRC_URL="https://github.com/supertuxkart/stk-code/releases/download/${STK_VERSION}/SuperTuxKart-${STK_VERSION}-src.tar.xz"; \
+    fi; \
+    echo "Downloading STK source from ${SRC_URL}"; \
+    curl -fsSL "${SRC_URL}" | tar -x --strip-components=1
+
+# Patch bundled ENet MTU (default 1400 -> 1200) so ENet fragments packets
+# below Cloudflare WARP / VPN 1280-byte MTU limits.
+RUN set -eux; \
+    sed -i -E "s/(ENET_HOST_DEFAULT_MTU[[:space:]]*=[[:space:]]*)1400/\1${ENET_MTU}/" \
+      lib/enet/include/enet/enet.h; \
+    grep -Eq "ENET_HOST_DEFAULT_MTU[[:space:]]*=[[:space:]]*${ENET_MTU}" \
+      lib/enet/include/enet/enet.h
+
+RUN cmake -B build \
+      -DSERVER_ONLY=ON \
+      -DUSE_SYSTEM_ENET=OFF \
+      -DUSE_IPV6=ON \
+      -DCHECK_ASSETS=ON \
+      -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_INSTALL_PREFIX=/opt/stk \
+ && cmake --build build -j"$(nproc)" \
+ && cmake --install build \
+ && strip /opt/stk/bin/supertuxkart
+
+# Slim server data: strip client-only audio, textures, shaders, skins, fonts, and translations
+RUN set -eux; \
+    DATA_DIR="/opt/stk/share/supertuxkart/data"; \
+    rm -rf \
+      "${DATA_DIR}/music" \
+      "${DATA_DIR}/sfx" \
+      "${DATA_DIR}/textures" \
+      "${DATA_DIR}/shaders" \
+      "${DATA_DIR}/skins" \
+      "${DATA_DIR}/ttf" \
+      "${DATA_DIR}/po" \
+      "/opt/stk/share/applications" \
+      "/opt/stk/share/icons" \
+      "/opt/stk/share/metainfo"; \
+    find "${DATA_DIR}" -type f \( \
+      -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.webp' \
+      -o -iname '*.ogg' -o -iname '*.opus' -o -iname '*.wav' \
+    \) -delete
+
+FROM debian:bookworm-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libcurl4 libssl3 zlib1g libsqlite3-0 ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --create-home --uid 1000 --shell /usr/sbin/nologin stk
+
+COPY --from=builder /opt/stk /opt/stk
+COPY server_config.xml /etc/stk/server_config.xml
+
+USER stk
+ENV HOME=/home/stk
+EXPOSE 2759/udp 2757/udp
+
+ENTRYPOINT ["/opt/stk/bin/supertuxkart"]
+CMD ["--server-config=/etc/stk/server_config.xml"]

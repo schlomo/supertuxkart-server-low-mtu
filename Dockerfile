@@ -12,12 +12,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /src
 RUN set -eux; \
-    SRC_URL="$(curl -fsSL "https://api.github.com/repos/supertuxkart/stk-code/releases/tags/${STK_VERSION}" \
-      | jq -r '.assets[] | select(.name | test("src\\.tar\\.(xz|gz|bz2)$"; "i")) | .browser_download_url' \
-      | head -n 1)"; \
+    SRC_URL=""; \
+    for ext in tar.gz tar.xz tar.bz2; do \
+      CANDIDATE="https://github.com/supertuxkart/stk-code/releases/download/${STK_VERSION}/SuperTuxKart-${STK_VERSION}-src.${ext}"; \
+      if curl -fsSLI "${CANDIDATE}" >/dev/null 2>&1; then \
+        SRC_URL="${CANDIDATE}"; \
+        break; \
+      fi; \
+    done; \
     if [ -z "${SRC_URL}" ]; then \
-      SRC_URL="https://github.com/supertuxkart/stk-code/releases/download/${STK_VERSION}/SuperTuxKart-${STK_VERSION}-src.tar.xz"; \
+      SRC_URL="$(curl -fsSL "https://api.github.com/repos/supertuxkart/stk-code/releases/tags/${STK_VERSION}" \
+        | jq -r '.assets[] | select(.name | test("src\\.tar\\.(xz|gz|bz2)$"; "i")) | .browser_download_url' \
+        | head -n 1)"; \
     fi; \
+    test -n "${SRC_URL}"; \
     echo "Downloading STK source from ${SRC_URL}"; \
     case "${SRC_URL}" in \
       *.tar.gz|*.tgz) TAR_FLAG="-z" ;; \

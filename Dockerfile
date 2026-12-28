@@ -19,7 +19,13 @@ RUN set -eux; \
       SRC_URL="https://github.com/supertuxkart/stk-code/releases/download/${STK_VERSION}/SuperTuxKart-${STK_VERSION}-src.tar.xz"; \
     fi; \
     echo "Downloading STK source from ${SRC_URL}"; \
-    curl -fsSL "${SRC_URL}" | tar -x --strip-components=1
+    case "${SRC_URL}" in \
+      *.tar.gz|*.tgz) TAR_FLAG="-z" ;; \
+      *.tar.xz|*.txz) TAR_FLAG="-J" ;; \
+      *.tar.bz2|*.tbz2) TAR_FLAG="-j" ;; \
+      *) TAR_FLAG="" ;; \
+    esac; \
+    curl -fsSL "${SRC_URL}" | tar -x ${TAR_FLAG} --strip-components=1
 
 # Patch bundled ENet MTU (default 1400 -> ENET_MTU) so ENet fragments packets
 # below Cloudflare WARP / VPN 1280-byte MTU limits.

@@ -52,7 +52,7 @@ RUN cmake -B build \
 # Slim server data: empty client-only dirs (STK FileManager requires the directories to exist)
 RUN set -eux; \
     DATA_DIR="/opt/stk/share/supertuxkart/data"; \
-    for d in music sfx textures shaders ttf po; do \
+    for d in music sfx textures shaders po; do \
       rm -rf "${DATA_DIR}/${d}"; \
       mkdir -p "${DATA_DIR}/${d}"; \
     done; \

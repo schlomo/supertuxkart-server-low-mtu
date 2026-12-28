@@ -52,7 +52,7 @@ RUN cmake -B build \
 # Slim server data: empty client-only dirs (STK FileManager requires the directories to exist)
 RUN set -eux; \
     DATA_DIR="/opt/stk/share/supertuxkart/data"; \
-    for d in music sfx textures shaders skins ttf po; do \
+    for d in music sfx textures shaders ttf po; do \
       rm -rf "${DATA_DIR}/${d}"; \
       mkdir -p "${DATA_DIR}/${d}"; \
     done; \
@@ -76,7 +76,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libcurl4 libssl3 zlib1g libsqlite3-0 ca-certificates \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --create-home --uid 1000 --shell /usr/sbin/nologin stk \
- && mkdir -p /home/stk/.cache \
+ && mkdir -p /home/stk/.cache/supertuxkart/cached-textures \
       /home/stk/.local/share/supertuxkart/screenshots \
       /home/stk/.local/share/supertuxkart/replay \
       /home/stk/.local/share/supertuxkart/grandprix \

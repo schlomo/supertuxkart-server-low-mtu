@@ -1,34 +1,44 @@
 <?xml version="1.0"?>
 <server-config version="6">
-    <!-- Built-in no-auth family LAN server config (auth delegated to VPN / Cloudflare Zero Trust) -->
+    <!-- Built-in no-auth family LAN server config.
+         Authentication is delegated to Cloudflare Zero Trust (WARP private network). -->
     <server-name value="Family STK Server" />
     <server-port value="2759" />
     <server-mode value="3" />
     <server-difficulty value="1" />
     <gp-track-count value="3" />
     <soccer-goal-target value="false" />
+
+    <!-- LAN mode: no online.supertuxkart.net account or public listing -->
     <wan-server value="false" />
     <enable-console value="false" />
     <server-max-players value="8" />
     <private-server-password value="" />
-    <motd value="Welcome! First player in the lobby is owner and can choose mode &amp; difficulty." />
+    <motd value="Welcome! First player in the lobby is owner and can pick mode &amp; difficulty." />
     <chat value="true" />
     <chat-consecutive-interval value="8" />
     <track-voting value="true" />
     <voting-timeout value="30" />
     <validating-player value="false" />
     <firewalled-server value="false" />
+
+    <!-- IPv4-only at runtime: Cloudflare WARP drops inner IPv6 fragments and uses IPv4 CGNAT -->
     <ipv6-connection value="false" />
+
+    <!-- First player to join becomes owner and configures mode/difficulty via STK's UI -->
     <owner-less value="false" />
+    <server-configurable value="true" />
     <start-game-counter value="60" />
+
+    <!-- Stock Android APKs omit some official tracks; 0.7 avoids rejecting Android clients -->
     <official-karts-threshold value="1" />
     <official-tracks-threshold value="0.7" />
+
     <min-start-game-players value="2" />
     <auto-end value="false" />
     <team-choosing value="true" />
     <strict-players value="false" />
     <ranked value="false" />
-    <server-configurable value="true" />
     <live-spectate value="true" />
     <max-ping value="300" />
     <jitter-tolerance value="100" />

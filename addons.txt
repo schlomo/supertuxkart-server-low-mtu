@@ -1,0 +1,14 @@
+# Declarative list of SuperTuxKart add-ons baked into the server image.
+# Adding a new add-on is a one-line change here; CI rebuilds and verifies it.
+#
+# Supported line formats:
+#   <type>/<id>                 # Look up <id> in online.supertuxkart.net/dl/xml/online_assets.xml
+#   <type>/<id> <https://...zip>  # Direct zip URL (works even if online.supertuxkart.net is offline)
+#
+# Where <type> is one of: tracks, arenas, karts (arenas are installed into addons/tracks/ per STK).
+# Note: Official "Hacienda" (tracks/hacienda) is already bundled in core STK 1.5 (verified by CI).
+#       Uncomment or add community add-ons below (remember: clients must also have the add-on installed).
+#
+# Examples:
+# tracks/old-hacienda
+# tracks/drawing-hacienda_1

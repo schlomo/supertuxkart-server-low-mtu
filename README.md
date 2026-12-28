@@ -1,43 +1,73 @@
-# supertuxkart-server
+# supertuxkart-server-low-mtu
 
-Slim, stateless, MTU-patched headless [SuperTuxKart](https://supertuxkart.net/) LAN server Docker image (`linux/amd64` and `linux/arm64`), built with `-DSERVER_ONLY=ON` and published to `ghcr.io/schlomo/supertuxkart-server`.
+A slim, stateless, MTU-patched headless [SuperTuxKart](https://supertuxkart.net/) LAN server image (`linux/amd64`, `linux/arm64`) published to `ghcr.io/schlomo/supertuxkart-server-low-mtu`.
 
-## Why this image exists
+## Intent & Problem Solved
 
-Stock SuperTuxKart's bundled ENet library hardcodes `ENET_HOST_DEFAULT_MTU = 1400`, which causes race-start packets (~1463 bytes) to be dropped over VPNs that enforce a 1280-byte MTU without forwarding IP fragments—such as Cloudflare Zero Trust / WARP (see [supertuxkart/stk-code#5615](https://github.com/supertuxkart/stk-code/issues/5615)).
+Stock SuperTuxKart bundles ENet with a hardcoded `ENET_HOST_DEFAULT_MTU = 1400`. When a race starts, the server sends a ~1463-byte packet whose first ENet fragment (~1400 bytes) exceeds the 1280-byte tunnel MTU of VPNs like **Cloudflare Zero Trust (WARP)**. Because Cloudflare's edge UDP proxy drops fragmented/oversized inner UDP packets, remote players connect to the lobby and then time out the moment the race starts (see [supertuxkart/stk-code#5615](https://github.com/supertuxkart/stk-code/issues/5615)).
 
-This image patches `ENET_HOST_DEFAULT_MTU` to `1200` on the server. Because ENet negotiates `peer->mtu` during connection setup, **unmodified stock Android, Chromebook, macOS, Windows, and Linux clients** work out of the box.
+## Design Goals
 
-## Features
+1. **100% stock clients**: Family members play on unmanaged Android phones and Chromebooks. Patching `ENET_HOST_DEFAULT_MTU` to `1200` on the **server alone** works with unmodified Play Store / desktop clients because ENet negotiates `peer->mtu` down during connection setup.
+2. **Zero-config, stateless, read-only**: Safe to run on a Synology NAS (`schapnas`) alongside an existing `cloudflared` tunnel—no database, no writable state, ~60 MB RAM.
+3. **Slim image**: Compiled with `-DSERVER_ONLY=ON` and stripped of client-only audio, textures, shaders, skins, fonts, and translations.
+4. **Verified by TDD in CI**: Every build runs static config tests plus a live 2-AI race with `tcpdump` asserting zero IPv4 UDP packets exceed `1280` bytes or fragment.
+5. **Tracks upstream releases**: Daily GitHub Actions check opens a PR when `supertuxkart/stk-code` ships a new release.
 
-- **Patched MTU (`1200` bytes)** verified in CI by running an actual race with network AI clients and asserting with `tcpdump` that every UDP IPv4 packet on port `2759` is `<= 1280` bytes and unfragmented.
-- **Slim & stateless**: Built with `-DSERVER_ONLY=ON`, stripped of client-only music, sound effects, textures, shaders, skins, fonts, and translations. Runs as non-root (`uid 1000`) with `read_only: true`.
-- **Built-in no-auth family config** (`/etc/stk/server_config.xml`):
-  - LAN mode (`wan-server=false`), no password (authentication delegated to VPN / Cloudflare Zero Trust).
-  - First player to join becomes lobby owner (`owner-less=false`, `server-configurable=true`) and can choose game mode and difficulty in the normal STK UI.
-  - `official-tracks-threshold=0.7` so stock Android APK clients can join.
-- **Tracks upstream releases**: Daily GitHub Actions check opens a PR whenever `supertuxkart/stk-code` publishes a new release.
+## Usage Context (`schapnas:2759`)
 
-## Quick Start (Synology NAS / Docker Compose)
+Designed for a private family LAN server hosted on a Synology NAS already connected via `cloudflared` private networking:
+- **At home (LAN)** and **remote (DE / IL over Cloudflare WARP CGNAT)**: everyone connects to `schapnas:2759` (*Online → Enter server address*).
+- **Access control**: Handled by Cloudflare Zero Trust enrollment, so the STK server itself requires no password.
 
 ```yaml
 services:
   stk-server:
-    image: ghcr.io/schlomo/supertuxkart-server:latest
+    image: ghcr.io/schlomo/supertuxkart-server-low-mtu:latest
     container_name: stk-server
     restart: unless-stopped
     read_only: true
     tmpfs:
       - /tmp
       - /home/stk/.config/supertuxkart
-      - /home/stk/.local/share/supertuxkart
     ports:
       - "2759:2759/udp"
       - "2757:2757/udp"
 ```
 
-To customize settings, mount your own config over `/etc/stk/server_config.xml:ro`.
+Mount a custom file over `/etc/stk/server_config.xml:ro` only if you want to override defaults.
+
+## Key `server_config.xml` Settings
+
+| Setting | Value | Why |
+| :--- | :--- | :--- |
+| `wan-server` | `false` | Private LAN mode; no dependency on `online.supertuxkart.net` or public server list. |
+| `private-server-password` | `""` | No in-game password; access is gated by Cloudflare Zero Trust / LAN. |
+| `owner-less` / `server-configurable` | `false` / `true` | First player in the lobby becomes owner and picks game mode & difficulty in STK's normal UI. |
+| `official-tracks-threshold` | `0.7` | Stock Android APKs omit some official tracks; higher values silently reject Android players. |
+| `ipv6-connection` | `false` | Keeps traffic on IPv4 (WARP drops inner IPv6 fragments; CGNAT path is IPv4). Binary still compiles with `USE_IPV6=ON` for custom configs. |
+| `high-ping-workaround` | `true` | Keeps cross-region play (e.g. DE ↔ IL, ~60–75 ms) smooth. |
+| `sql-management` | `false` | Keeps the container fully stateless and read-only. |
+
+## Adding Add-Ons (One-Line Change)
+
+Official **Hacienda** (`data/tracks/hacienda`) is already bundled in core STK 1.5 and verified in CI.
+
+To bake additional community tracks, arenas, or karts into the image, add **one line** to `addons.txt`:
+
+```text
+tracks/old-hacienda
+# Or pin a direct zip URL (works even if online.supertuxkart.net is offline):
+tracks/my-track https://example.com/my-track.zip
+```
+
+### How to find the right `<type>/<id>` to put in `addons.txt`
+1. **From the STK Add-ons catalog XML**: Open `https://online.supertuxkart.net/dl/xml/online_assets.xml`, search for the track/arena/kart name, and copy its `id="..."` attribute (and optionally its `file="..."` zip URL).
+2. **From the STK website**: On `https://online.supertuxkart.net/addons.php?type=tracks&name=<id>`, the `name=` query parameter is the `<id>` (`type` is `tracks`, `arenas`, or `karts`).
+3. **From an already-installed STK client**: Check your local add-ons folder (`~/Library/Application Support/SuperTuxKart/Addons/tracks/` on macOS, `~/.local/share/supertuxkart/addons/tracks/` on Linux)—each subfolder name is the exact `<id>`.
+
+> **Note**: STK servers do not push add-on files to clients—every player must also install the add-on in their own STK client (*Add-ons* menu) to vote for and race on it.
 
 ---
 
-*Initial repository setup generated with the assistance of Gemini (AI assistant).*
+*Initial repository setup authored with Gemini (AI assistant).*

@@ -49,10 +49,11 @@ RUN cmake -B build \
  && cmake --install build \
  && strip /opt/stk/bin/supertuxkart
 
-# Slim server data: empty client-only dirs (STK FileManager requires the directories to exist)
+# Slim server data: strip binary media assets (audio/images) and translations/shaders,
+# while preserving all XML/.music metadata descriptors required by STK initialization.
 RUN set -eux; \
     DATA_DIR="/opt/stk/share/supertuxkart/data"; \
-    for d in music sfx textures shaders po; do \
+    for d in shaders po; do \
       rm -rf "${DATA_DIR}/${d}"; \
       mkdir -p "${DATA_DIR}/${d}"; \
     done; \
@@ -62,7 +63,7 @@ RUN set -eux; \
       "/opt/stk/share/metainfo"; \
     find "${DATA_DIR}" -type f \( \
       -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.webp' \
-      -o -iname '*.ogg' -o -iname '*.opus' -o -iname '*.wav' \
+      -o -iname '*.ogg' -o -iname '*.opus' -o -iname '*.wav' -o -iname '*.mp3' \
     \) -delete
 
 # Bake declared add-ons into /opt/stk-addons (copied into /home/stk/.local/share/supertuxkart/addons)

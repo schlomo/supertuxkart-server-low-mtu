@@ -47,6 +47,8 @@ class TestRepoInvariants(unittest.TestCase):
         self.assertIn("-DUSE_SYSTEM_ENET=OFF", df)
         self.assertIn("ENET_HOST_DEFAULT_MTU", df)
         self.assertIn("install_addons.py", df)
+        self.assertIn("lazy_wrapper.py", df)
+        self.assertIn("IDLE_TIMEOUT_SECONDS=3600", df)
 
     def test_compose_does_not_mask_baked_addons(self) -> None:
         lines = [

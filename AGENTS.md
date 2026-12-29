@@ -16,6 +16,8 @@ Operational guide for AI agents and contributors maintaining this repository.
 - `server_config.xml`: Default no-auth family LAN config baked into `/etc/stk/server_config.xml`.
 - `addons.txt` + `scripts/install_addons.py`: One-line declarative add-on installer (supports `<type>/<id>` via `online_assets.xml` or `<type>/<id> <zip_url>`). Arenas map to `addons/tracks/`.
 - `docker-compose.yml`: Reference Synology NAS deployment (`schapnas:2759`).
+- `scripts/lazy_wrapper.py`: Zero-copy lazy-sleep entrypoint (binds UDP `2759`/`2757` while idle, releases ports and spawns `supertuxkart` on first packet, stops STK after `IDLE_TIMEOUT_SECONDS` at 0 peers via `There are now N peers.` log parsing).
+- `tests/test_lazy_wrapper.py`: Unit tests for peer-count parsing, UDP wake + immediate socket release, and active-peer vs idle-timeout behavior.
 - `tests/test_static.py`: Fast stdlib unit tests for config, Dockerfile, compose, and add-on parser/slimmer.
 - `tests/test_server.sh`: Live integration test (core track check, baked-in config boot check, 2-AI race with `tcpdump` verifying every IPv4 UDP packet on port 2759 is `<= 1280` bytes and unfragmented).
 - `.github/workflows/build-test-publish.yml`: Runs static + live tests on PR/push; publishes multi-arch (`linux/amd64,linux/arm64`) to GHCR only on green `main` / manual dispatch.

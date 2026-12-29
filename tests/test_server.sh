@@ -30,9 +30,10 @@ docker run --rm --entrypoint /bin/sh "${IMAGE}" -c '
   test -d /home/stk/.local/share/supertuxkart/addons
 '
 
-echo "==> [2/3] Smoke-testing built-in no-auth /etc/stk/server_config.xml (read-only)"
+echo "==> [2/3] Smoke-testing built-in no-auth /etc/stk/server_config.xml (read-only, eager mode)"
 docker run -d --name stk-test-default \
   --read-only \
+  -e IDLE_TIMEOUT_SECONDS=0 \
   --tmpfs /tmp \
   --tmpfs /home/stk/.config/supertuxkart \
   "${IMAGE}"
@@ -52,7 +53,7 @@ if [[ "${DEFAULT_OK}" -ne 1 ]]; then
 fi
 docker rm -f stk-test-default >/dev/null
 
-echo "==> [3/3] Running live 2-AI race & packet-size capture on UDP/${PORT}"
+echo "==> [3/3] Testing lazy-sleep wake -> live 2-AI race + MTU <= ${MAX_IP_LEN}B -> idle re-sleep"
 cat > "${WORKDIR}/test_server_config.xml" <<'XML'
 <?xml version="1.0"?>
 <server-config version="6">
@@ -83,21 +84,36 @@ tcpdump -i lo -U -w "${PCAP}" "udp port ${PORT}" >/dev/null 2>&1 &
 TCPDUMP_PID=$!
 sleep 1
 
+# Boot in lazy-sleep mode (IDLE_TIMEOUT_SECONDS=6) — STK must NOT start until UDP packet arrives
 docker run -d --name stk-test-server \
   --network host \
   --read-only \
+  -e IDLE_TIMEOUT_SECONDS=6 \
   --tmpfs /tmp \
   --tmpfs /home/stk/.config/supertuxkart \
   -v "${WORKDIR}/test_server_config.xml:/etc/stk/test_server_config.xml:ro" \
   "${IMAGE}" --server-config=/etc/stk/test_server_config.xml --connection-debug
 
-for _ in $(seq 1 30); do
-  if docker logs stk-test-server 2>&1 | grep -q "Listening has been started"; then
+SLEEPING_OK=0
+for _ in $(seq 1 20); do
+  if docker logs stk-test-server 2>&1 | grep -q "Sleeping on UDP ports"; then
+    SLEEPING_OK=1
     break
   fi
-  sleep 0.5
+  sleep 0.25
 done
+if [[ "${SLEEPING_OK}" -ne 1 ]]; then
+  echo "ERROR: Wrapper did not enter lazy-sleep mode"
+  docker logs stk-test-server
+  exit 1
+fi
+if docker logs stk-test-server 2>&1 | grep -q "Starting STK:"; then
+  echo "ERROR: STK started prematurely before any UDP packet arrived"
+  docker logs stk-test-server
+  exit 1
+fi
 
+# Connect 2 AI clients directly to the sleeping container (wrapper wakes STK and hands off UDP/2759)
 docker run -d --name stk-test-client \
   --network host \
   --read-only \
@@ -116,19 +132,40 @@ done
 
 sleep 5
 
-docker logs stk-test-server > "${SERVER_LOG}" 2>&1 || true
 docker logs stk-test-client > "${CLIENT_LOG}" 2>&1 || true
+
+# Stop AI clients and verify wrapper puts STK back to sleep after idle timeout
+docker rm -f stk-test-client >/dev/null 2>&1 || true
+
+RESLEPT=0
+for _ in $(seq 1 40); do
+  SLEEP_COUNT="$(docker logs stk-test-server 2>&1 | grep -c "Sleeping on UDP ports" || true)"
+  if [[ "${SLEEP_COUNT}" -ge 2 ]]; then
+    RESLEPT=1
+    break
+  fi
+  sleep 1
+done
+
+docker logs stk-test-server > "${SERVER_LOG}" 2>&1 || true
 
 kill "${TCPDUMP_PID}" >/dev/null 2>&1 || true
 wait "${TCPDUMP_PID}" >/dev/null 2>&1 || true
 unset TCPDUMP_PID
 
 if [[ "${RACE_STARTED}" -ne 1 ]]; then
-  echo "ERROR: Race did not reach start phase within timeout"
+  echo "ERROR: Race did not reach start phase after lazy wake"
   tail -n 80 "${SERVER_LOG}"
   tail -n 40 "${CLIENT_LOG}"
   exit 1
 fi
+
+if [[ "${RESLEPT}" -ne 1 ]]; then
+  echo "ERROR: Wrapper did not return STK to sleep after clients disconnected"
+  tail -n 60 "${SERVER_LOG}"
+  exit 1
+fi
+echo "PASS: Lazy-sleep wake, live race, and post-disconnect re-sleep all verified."
 
 python3 - "${PCAP}" "${MAX_IP_LEN}" "${EXPECT_FAIL_MTU}" <<'PY'
 import struct

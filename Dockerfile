@@ -82,7 +82,7 @@ RUN python3 /tmp/install_addons.py /tmp/addons.txt /opt/stk-addons
 FROM debian:bookworm-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    libcurl4 libssl3 zlib1g libsqlite3-0 ca-certificates \
+    libcurl4 libssl3 zlib1g libsqlite3-0 ca-certificates python3-minimal \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --create-home --uid 1000 --shell /usr/sbin/nologin stk \
  && mkdir -p /home/stk/.cache/supertuxkart/cached-textures \
@@ -96,10 +96,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=builder /opt/stk /opt/stk
 COPY --from=builder --chown=stk:stk /opt/stk-addons /home/stk/.local/share/supertuxkart/addons
 COPY server_config.xml /etc/stk/server_config.xml
+COPY scripts/lazy_wrapper.py /opt/stk/bin/lazy_wrapper.py
+RUN chmod +x /opt/stk/bin/lazy_wrapper.py
 
 USER stk
-ENV HOME=/home/stk
+ENV HOME=/home/stk \
+    IDLE_TIMEOUT_SECONDS=3600
 EXPOSE 2759/udp 2757/udp
 
-ENTRYPOINT ["/opt/stk/bin/supertuxkart"]
+ENTRYPOINT ["/usr/bin/python3", "-u", "/opt/stk/bin/lazy_wrapper.py"]
 CMD ["--server-config=/etc/stk/server_config.xml"]

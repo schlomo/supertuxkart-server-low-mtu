@@ -9,7 +9,8 @@ Stock SuperTuxKart bundles ENet with a hardcoded `ENET_HOST_DEFAULT_MTU = 1400`.
 ## Design Goals
 
 1. **100% stock clients**: Family members play on unmanaged Android phones and Chromebooks. Patching `ENET_HOST_DEFAULT_MTU` to `1200` on the **server alone** works with unmodified Play Store / desktop clients because ENet negotiates `peer->mtu` down during connection setup.
-2. **Zero-config, stateless, read-only**: Safe to run on a Synology NAS (`schapnas`) alongside an existing `cloudflared` tunnel—no database, no writable state, ~60 MB RAM.
+2. **Lazy on-demand sleep (zero packet proxying)**: A tiny wrapper binds UDP `2759`/`2757` while idle, immediately releases the ports and launches `supertuxkart` on the first packet (so STK handles all race networking directly), and stops STK after 1 hour with 0 connected players (`IDLE_TIMEOUT_SECONDS=3600`; set `0` to keep always-on).
+3. **Zero-config, stateless, read-only**: Safe to run on a Synology NAS (`schapnas`) alongside an existing `cloudflared` tunnel—no database, no writable state, ~60 MB RAM.
 3. **Slim image**: Compiled with `-DSERVER_ONLY=ON` and stripped of client-only audio, textures, shaders, skins, fonts, and translations.
 4. **Verified by TDD in CI**: Every build runs static config tests plus a live 2-AI race with `tcpdump` asserting zero IPv4 UDP packets exceed `1280` bytes or fragment.
 5. **Tracks upstream releases**: Daily GitHub Actions check opens a PR when `supertuxkart/stk-code` ships a new release.
@@ -27,6 +28,8 @@ services:
     container_name: stk-server
     restart: unless-stopped
     read_only: true
+    environment:
+      - IDLE_TIMEOUT_SECONDS=3600
     tmpfs:
       - /tmp
       - /home/stk/.config/supertuxkart

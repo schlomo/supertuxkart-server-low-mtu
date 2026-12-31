@@ -2,11 +2,15 @@
 """Zero-copy lazy-sleep entrypoint for headless SuperTuxKart server.
 
 While idle, binds STK's UDP port(s) and waits for any incoming datagram.
-On wake, immediately closes its sockets and launches `supertuxkart` so STK
+If the wake packet is a LAN server discovery query (`stk-server` or
+`stk-server-port`), immediately replies with a valid STK 1.5 discovery
+response so the server shows up on the client's Find Server screen on the
+very first refresh while `supertuxkart` boots in parallel.
+Then immediately closes its sockets and launches `supertuxkart` so STK
 handles all networking directly with zero packet proxying overhead.
-Monitors STK's stdout for peer count (`There are now N peers.`) and stops
-STK once 0 peers have been connected for IDLE_TIMEOUT_SECONDS, then goes
-back to sleep.
+Monitors STK's stdout for peer count (`There are now N peers.`), filters
+harmless stripped-asset texture/audio noise when LOG_FILTER=1 (default),
+and stops STK once 0 peers have been connected for IDLE_TIMEOUT_SECONDS.
 """
 
 from __future__ import annotations
@@ -16,18 +20,140 @@ import re
 import select
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import time
-from typing import Callable
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from typing import Any, Callable
 
 PEER_RE = re.compile(r"There are now (\d+) peers\.")
+
+# Harmless warnings/errors caused by stripping binary textures & audio from the slim image.
+ASSET_NOISE_RE = re.compile(
+    r"(?:"
+    r"STKTexManager:"
+    r"|Material:\s+Cannot determine texture full path:"
+    r"|material:\s+Cannot find texture"
+    r"|Engine::addLoadingIcon:\s+Given NULL icon"
+    r"|SFXManager:"
+    r"|SFXBuffer:"
+    r"|music_information:"
+    r")"
+)
 
 
 def parse_peer_count(line: str) -> int | None:
     """Extract peer count from an STKHost log line, or return None."""
     m = PEER_RE.search(line)
     return int(m.group(1)) if m else None
+
+
+def is_asset_noise(line: str) -> bool:
+    """Return True if a log line is harmless missing-texture/audio spam."""
+    return bool(ASSET_NOISE_RE.search(line))
+
+
+def encode_stk_string(value: str) -> bytes:
+    """Encode a string matching STK's BareNetworkString::encodeString (uint8 len + UTF-8)."""
+    raw = value.encode("utf-8")[:255]
+    return bytes([len(raw)]) + raw
+
+
+def decode_stk_string(data: bytes) -> str | None:
+    """Decode a leading STK BareNetworkString (uint8 len + UTF-8), or None if malformed."""
+    if not data:
+        return None
+    length = data[0]
+    if len(data) < 1 + length:
+        return None
+    return data[1 : 1 + length].decode("utf-8", errors="replace")
+
+
+def extract_server_config_path(argv: list[str]) -> str | None:
+    """Find --server-config=<path> or --server-config <path> in CLI args."""
+    for i, arg in enumerate(argv):
+        if arg.startswith("--server-config="):
+            return arg.split("=", 1)[1]
+        if arg == "--server-config" and i + 1 < len(argv):
+            return argv[i + 1]
+    return None
+
+
+def load_server_metadata(
+    config_path: str | None,
+    default_port: int = 2759,
+) -> dict[str, Any]:
+    """Read LAN discovery fields from STK's server_config.xml with safe defaults."""
+    meta: dict[str, Any] = {
+        "version": 6,
+        "name": "Family STK Server",
+        "max_players": 8,
+        "port": default_port,
+        "difficulty": 1,
+        "mode": 3,
+        "has_password": False,
+    }
+    if not config_path or not Path(config_path).is_file():
+        return meta
+    try:
+        root = ET.parse(config_path).getroot()
+    except (ET.ParseError, OSError):
+        return meta
+
+    def get_val(tag: str) -> str | None:
+        elem = root.find(tag)
+        return elem.attrib.get("value") if elem is not None else None
+
+    if "version" in root.attrib:
+        try:
+            meta["version"] = int(root.attrib["version"])
+        except ValueError:
+            pass
+    name = get_val("server-name")
+    if name:
+        meta["name"] = name
+    for xml_tag, key in (
+        ("server-max-players", "max_players"),
+        ("server-port", "port"),
+        ("server-difficulty", "difficulty"),
+        ("server-mode", "mode"),
+    ):
+        raw = get_val(xml_tag)
+        if raw is not None:
+            try:
+                meta[key] = int(raw)
+            except ValueError:
+                pass
+    pw = get_val("private-server-password")
+    if pw is not None:
+        meta["has_password"] = bool(pw)
+    return meta
+
+
+def build_lan_discovery_reply(meta: dict[str, Any]) -> bytes:
+    """Build a raw UDP reply matching STKHost::handleDirectSocketRequest (STK 1.5)."""
+    return (
+        struct.pack(">I", int(meta["version"]))
+        + encode_stk_string(str(meta["name"]))
+        + struct.pack(
+            ">BBHBBBB",
+            int(meta["max_players"]) & 0xFF,
+            0,  # current players while waking
+            int(meta["port"]) & 0xFFFF,
+            int(meta["difficulty"]) & 0xFF,
+            int(meta["mode"]) & 0xFF,
+            1 if meta.get("has_password") else 0,
+            0,  # game_started = 0 (WAITING_FOR_START_GAME)
+        )
+        + encode_stk_string("")  # current_track
+    )
+
+
+def build_port_reply(port: int) -> bytes:
+    """Build a raw UDP reply for STK's `stk-server-port` query."""
+    return struct.pack(">H", int(port) & 0xFFFF)
 
 
 def parse_ports(port_str: str, discovery_str: str) -> list[int]:
@@ -46,8 +172,9 @@ def wait_for_udp_wake(
     bind_host: str = "0.0.0.0",
     should_stop: Callable[[], bool] = lambda: False,
     poll_interval: float = 0.5,
+    server_meta: dict[str, Any] | None = None,
 ) -> int | None:
-    """Bind UDP ports, block until a datagram arrives, close sockets, return port."""
+    """Bind UDP ports, block until a datagram arrives, reply if discovery, close sockets."""
     sockets: list[tuple[int, socket.socket]] = []
     try:
         for port in ports:
@@ -69,10 +196,32 @@ def wait_for_udp_wake(
                 try:
                     data, addr = woke_sock.recvfrom(2048)
                     woke_port = next(p for p, s in sockets if s is woke_sock)
-                    print(
-                        f"[lazy-wrapper] Wake packet ({len(data)}B) from {addr[0]}:{addr[1]} on UDP/{woke_port}",
-                        flush=True,
-                    )
+                    cmd = decode_stk_string(data)
+                    if server_meta is not None and cmd == "stk-server":
+                        try:
+                            woke_sock.sendto(build_lan_discovery_reply(server_meta), addr)
+                            print(
+                                f"[lazy-wrapper] Wake LAN query from {addr[0]}:{addr[1]} on UDP/{woke_port} "
+                                "(sent instant discovery reply)",
+                                flush=True,
+                            )
+                        except OSError:
+                            pass
+                    elif server_meta is not None and cmd == "stk-server-port":
+                        try:
+                            woke_sock.sendto(build_port_reply(server_meta["port"]), addr)
+                            print(
+                                f"[lazy-wrapper] Wake port query from {addr[0]}:{addr[1]} on UDP/{woke_port} "
+                                "(sent instant port reply)",
+                                flush=True,
+                            )
+                        except OSError:
+                            pass
+                    else:
+                        print(
+                            f"[lazy-wrapper] Wake packet ({len(data)}B) from {addr[0]}:{addr[1]} on UDP/{woke_port}",
+                            flush=True,
+                        )
                     return woke_port
                 except OSError:
                     continue
@@ -96,11 +245,19 @@ def terminate_process(proc: subprocess.Popen[str], grace_seconds: float = 5.0) -
         proc.wait(timeout=5.0)
 
 
+def _emit_line(line: str, filter_noise: bool) -> None:
+    if filter_noise and is_asset_noise(line):
+        return
+    sys.stdout.write(line)
+    sys.stdout.flush()
+
+
 def run_server_until_idle(
     cmd: list[str],
     idle_timeout: float,
     should_stop: Callable[[], bool] = lambda: False,
     clock: Callable[[], float] = time.monotonic,
+    filter_noise: bool = True,
 ) -> str:
     """Launch STK, stream logs, and stop it after `idle_timeout` seconds at 0 peers."""
     print(f"[lazy-wrapper] Starting STK: {' '.join(cmd)}", flush=True)
@@ -125,10 +282,8 @@ def run_server_until_idle(
                 return "signal"
 
             if proc.poll() is not None:
-                # Drain any remaining output
                 for line in proc.stdout:
-                    sys.stdout.write(line)
-                sys.stdout.flush()
+                    _emit_line(line, filter_noise)
                 print(f"[lazy-wrapper] STK exited with code {proc.returncode}.", flush=True)
                 return "exited"
 
@@ -136,8 +291,7 @@ def run_server_until_idle(
             if readable:
                 line = proc.stdout.readline()
                 if line:
-                    sys.stdout.write(line)
-                    sys.stdout.flush()
+                    _emit_line(line, filter_noise)
                     new_peers = parse_peer_count(line)
                     if new_peers is not None:
                         peers = new_peers
@@ -163,15 +317,21 @@ def run_server_until_idle(
 def main(argv: list[str]) -> int:
     stk_bin = os.environ.get("STK_BIN", "/opt/stk/bin/supertuxkart")
     idle_timeout = float(os.environ.get("IDLE_TIMEOUT_SECONDS", "3600"))
+    filter_noise = os.environ.get("LOG_FILTER", "1").strip().lower() not in ("0", "false", "no")
     cmd = [stk_bin, *argv[1:]]
 
     # Non-server invocations (e.g. --connect-now AI test client) or disabled lazy mode
     if idle_timeout <= 0 or any(a.startswith("--connect-now") for a in argv[1:]):
         os.execv(stk_bin, cmd)
 
+    default_port = int(os.environ.get("STK_PORT", "2759"))
     ports = parse_ports(
-        os.environ.get("STK_PORT", "2759"),
+        str(default_port),
         os.environ.get("STK_DISCOVERY_PORT", "2757"),
+    )
+    server_meta = load_server_metadata(
+        extract_server_config_path(argv[1:]),
+        default_port=default_port,
     )
 
     stop = False
@@ -184,10 +344,19 @@ def main(argv: list[str]) -> int:
     signal.signal(signal.SIGINT, handle_signal)
 
     while not stop:
-        woke = wait_for_udp_wake(ports, should_stop=lambda: stop)
+        woke = wait_for_udp_wake(
+            ports,
+            should_stop=lambda: stop,
+            server_meta=server_meta,
+        )
         if woke is None or stop:
             break
-        reason = run_server_until_idle(cmd, idle_timeout=idle_timeout, should_stop=lambda: stop)
+        reason = run_server_until_idle(
+            cmd,
+            idle_timeout=idle_timeout,
+            should_stop=lambda: stop,
+            filter_noise=filter_noise,
+        )
         if reason == "signal":
             break
     return 0

@@ -234,7 +234,7 @@ def wait_for_udp_wake(
                 pass
 
 
-def terminate_process(proc: subprocess.Popen[str], grace_seconds: float = 5.0) -> None:
+def terminate_process(proc: subprocess.Popen[Any], grace_seconds: float = 5.0) -> None:
     if proc.poll() is not None:
         return
     proc.terminate()
@@ -265,14 +265,42 @@ def run_server_until_idle(
         cmd,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
     )
     assert proc.stdout is not None
     fd = proc.stdout.fileno()
+    buf = bytearray()
 
     peers = 0
     zero_since: float | None = clock()
+
+    def process_line(raw_line: bytes) -> None:
+        nonlocal peers, zero_since
+        line = raw_line.decode("utf-8", errors="replace")
+        _emit_line(line, filter_noise)
+        new_peers = parse_peer_count(line)
+        if new_peers is not None:
+            peers = new_peers
+            if peers > 0:
+                zero_since = None
+            elif zero_since is None:
+                zero_since = clock()
+
+    def drain_available() -> bool:
+        """Read one available chunk from fd and process all complete lines. Returns False on EOF."""
+        chunk = os.read(fd, 4096)
+        if not chunk:
+            if buf:
+                process_line(bytes(buf))
+                buf.clear()
+            return False
+        buf.extend(chunk)
+        while True:
+            nl = buf.find(b"\n")
+            if nl < 0:
+                break
+            process_line(bytes(buf[: nl + 1]))
+            del buf[: nl + 1]
+        return True
 
     try:
         while True:
@@ -281,24 +309,23 @@ def run_server_until_idle(
                 terminate_process(proc)
                 return "signal"
 
-            if proc.poll() is not None:
-                for line in proc.stdout:
-                    _emit_line(line, filter_noise)
+            readable, _, _ = select.select([fd], [], [], 0.2)
+            if readable:
+                eof = not drain_available()
+                if eof and proc.poll() is not None:
+                    print(f"[lazy-wrapper] STK exited with code {proc.returncode}.", flush=True)
+                    return "exited"
+            elif proc.poll() is not None:
+                # Drain any final bytes before reporting exit
+                while True:
+                    r, _, _ = select.select([fd], [], [], 0)
+                    if not r or not drain_available():
+                        break
+                if buf:
+                    process_line(bytes(buf))
+                    buf.clear()
                 print(f"[lazy-wrapper] STK exited with code {proc.returncode}.", flush=True)
                 return "exited"
-
-            readable, _, _ = select.select([fd], [], [], 0.5)
-            if readable:
-                line = proc.stdout.readline()
-                if line:
-                    _emit_line(line, filter_noise)
-                    new_peers = parse_peer_count(line)
-                    if new_peers is not None:
-                        peers = new_peers
-                        if peers > 0:
-                            zero_since = None
-                        elif zero_since is None:
-                            zero_since = clock()
 
             if peers == 0 and zero_since is not None and (clock() - zero_since) >= idle_timeout:
                 print(

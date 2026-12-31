@@ -13,4 +13,6 @@
 # tracks/old-hacienda
 # tracks/drawing-hacienda_1
 
+# Hacienda [edit] by Vertt and Jean-Manuel Clémençon (2016-07-29)
+# https://online.supertuxkart.net/addons.php?type=tracks&name=hacienda--edit-_1
 tracks/hacienda--edit-_1

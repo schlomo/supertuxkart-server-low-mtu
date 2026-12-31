@@ -4,16 +4,27 @@ services:
     container_name: stk-server
     restart: unless-stopped
     read_only: true
+    # Host networking gives zero-NAT UDP/2759 + working LAN broadcast discovery on UDP/2757
+    # (Docker bridge NAT drops L2/L3 broadcast discovery packets). On macOS/Windows Docker
+    # Desktop, comment out network_mode and uncomment ports below.
+    network_mode: host
+    # ports:
+    #   - "2759:2759/udp"
+    #   - "2757:2757/udp"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 15s
     environment:
       # Sleep after 1h of 0 connected players (set 0 to keep STK always running)
       - IDLE_TIMEOUT_SECONDS=3600
     # Do NOT mount tmpfs over /home/stk/.local/share/supertuxkart — baked-in add-ons live there.
+    # (If overriding `user:` to an arbitrary UID like 65534:65534, set HOME=/tmp and only /tmp
+    # tmpfs is needed — lazy_wrapper.py auto-symlinks baked add-ons into the active HOME.)
     tmpfs:
-      - /tmp
-      - /home/stk/.config/supertuxkart
-    ports:
-      - "2759:2759/udp"
-      - "2757:2757/udp"
+      - /tmp:rw,noexec,nosuid,size=64m
+      - /home/stk/.config/supertuxkart:rw,noexec,nosuid,size=16m
     # Optional: override the built-in no-auth config
     # volumes:
     #   - ./server_config.xml:/etc/stk/server_config.xml:ro

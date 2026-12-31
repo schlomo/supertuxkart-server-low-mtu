@@ -35,16 +35,9 @@ RUN set -eux; \
     esac; \
     curl -fsSL "${SRC_URL}" | tar -x ${TAR_FLAG} --strip-components=1
 
-# Patch bundled ENet MTU (default 1400 -> ENET_MTU) AND fix enet_protocol_handle_connect()
-# so the server clamps incoming client connect.mtu to host->mtu before echoing verifyConnect.mtu.
-# Without the protocol.c patch, stock 1400-MTU clients override peer->mtu back to 1400!
-RUN set -eux; \
-    sed -i -E "s/(ENET_HOST_DEFAULT_MTU[[:space:]]*=[[:space:]]*)1400/\1${ENET_MTU}/" \
-      lib/enet/include/enet/enet.h; \
-    grep -Eq "ENET_HOST_DEFAULT_MTU[[:space:]]*=[[:space:]]*${ENET_MTU}" \
-      lib/enet/include/enet/enet.h; \
-    python3 -c 'from pathlib import Path; p=Path("lib/enet/protocol.c"); s=p.read_text(); old="\n    peer -> mtu = mtu;\n"; new="\n    if (mtu > host -> mtu)\n      mtu = host -> mtu;\n\n    peer -> mtu = mtu;\n"; assert s.count(old)==1; p.write_text(s.replace(old,new,1))'; \
-    grep -q "if (mtu > host -> mtu)" lib/enet/protocol.c
+# Patch bundled ENet MTU (default 1400 -> ENET_MTU) and server-side connect.mtu clamping.
+COPY scripts/patch_enet_mtu.py /tmp/patch_enet_mtu.py
+RUN python3 /tmp/patch_enet_mtu.py /src "${ENET_MTU}"
 
 # USE_SYSTEM_ENET=OFF guarantees our patched bundled lib/enet is compiled in.
 # USE_IPV6=ON keeps the binary IPv6-capable if a user overrides server_config.xml;

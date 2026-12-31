@@ -44,8 +44,7 @@ class TestRepoInvariants(unittest.TestCase):
         df = (ROOT / "Dockerfile").read_text(encoding="utf-8")
         self.assertIn("-DSERVER_ONLY=ON", df)
         self.assertIn("-DUSE_SYSTEM_ENET=OFF", df)
-        self.assertIn("ENET_HOST_DEFAULT_MTU", df)
-        self.assertIn("if (mtu > host -> mtu)", df)
+        self.assertIn("patch_enet_mtu.py", df)
         self.assertIn("install_addons.py", df)
         self.assertIn("lazy_wrapper.py", df)
         self.assertIn("IDLE_TIMEOUT_SECONDS=3600", df)
@@ -54,6 +53,37 @@ class TestRepoInvariants(unittest.TestCase):
         self.assertIn("HEALTHCHECK", df)
         # 0-byte hardlinks keep SERVER_ONLY texture lookup quiet without payload bloat
         self.assertIn('ln -f "${DUMMY}"', df)
+
+    def test_patch_enet_mtu_script(self) -> None:
+        spec = importlib.util.spec_from_file_location(
+            "patch_enet_mtu", ROOT / "scripts" / "patch_enet_mtu.py"
+        )
+        mod = importlib.util.module_from_spec(spec)
+        assert spec.loader is not None
+        spec.loader.exec_module(mod)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            enet_h = root / "lib" / "enet" / "include" / "enet" / "enet.h"
+            protocol_c = root / "lib" / "enet" / "protocol.c"
+            enet_h.parent.mkdir(parents=True)
+            enet_h.write_text("enum { ENET_HOST_DEFAULT_MTU = 1400 };\n", encoding="utf-8")
+            protocol_c.write_text(
+                "static void handle_connect() {\n"
+                "    peer -> mtu = mtu;\n"
+                "}\n"
+                "static void handle_verify() {\n"
+                "    if (mtu < peer -> mtu)\n"
+                "      peer -> mtu = mtu;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            mod.patch_enet_tree(root, 1150)
+            self.assertIn("ENET_HOST_DEFAULT_MTU = 1150", enet_h.read_text(encoding="utf-8"))
+            patched_c = protocol_c.read_text(encoding="utf-8")
+            self.assertEqual(patched_c.count("if (mtu > host -> mtu)"), 1)
+            # Client verify handler must remain untouched
+            self.assertIn("if (mtu < peer -> mtu)\n      peer -> mtu = mtu;", patched_c)
 
     def test_compose_does_not_mask_baked_addons(self) -> None:
         lines = [

@@ -8,17 +8,17 @@ Stock SuperTuxKart bundles ENet with a hardcoded `ENET_HOST_DEFAULT_MTU = 1400`.
 
 ## Key Features
 
-1. **Works with 100% stock clients**: Patching `ENET_HOST_DEFAULT_MTU` to `1200` on the **server alone** fixes unmodified Play Store Android, Chromebook, and desktop clients because ENet negotiates `peer->mtu` down during connection setup.
+1. **Works with 100% stock clients**: Patches both `ENET_HOST_DEFAULT_MTU` (`1400` → `1150`, leaving headroom under `cloudflared`'s 1200-byte QUIC datagram ceiling) **and** ENet's server-side `enet_protocol_handle_connect()` (`lib/enet/protocol.c`) to clamp incoming client `connect.mtu` to `host->mtu`. Stock Play Store Android, Chromebook, and desktop clients honor the lower `verifyConnect.mtu` automatically.
 2. **Zero-copy lazy on-demand sleep + instant LAN discovery**:
    - While idle, a tiny Python wrapper binds UDP `2759` (game) and `2757` (LAN discovery) using ~0% CPU and ~15 MB RAM.
-   - When a client opens *Find Server* (which only waits 1 second for LAN replies), the wrapper **immediately replies** (< 5 ms) with a valid STK 1.5 discovery response built from `server_config.xml`, closes its sockets, and launches `supertuxkart` in parallel. The server shows up on the **very first refresh**, and once awake, STK handles 100% of UDP packets directly with zero proxying overhead.
+   - When a client opens *Find Server* (which only waits 1 second for LAN replies) or queries the server port, the wrapper **immediately replies** (< 5 ms) with a valid STK 1.5 response built from `server_config.xml`, closes its sockets, and launches `supertuxkart` in parallel. The server shows up on the **very first refresh**, and once awake, STK handles 100% of UDP packets directly with zero proxying overhead.
    - After 1 hour with 0 connected players (`IDLE_TIMEOUT_SECONDS=3600`; set `0` for always-on), the wrapper stops STK and goes back to sleep.
 3. **Slim image with natively quiet logs (0-byte texture hardlinks)**:
-   - Compiled with `-DSERVER_ONLY=ON` and stripped of client-only audio, shaders, and translations (~359 MB).
+   - Compiled with `-DSERVER_ONLY=ON` and stripped of client-only audio, shaders, and translations (~385 MB).
    - Instead of deleting `.png`/`.jpg`/`.webp` textures (which triggers ~1,000 missing-texture startup errors because STK's `FileManager::searchTexture()` checks filename existence before creating a `ServerDummyTexture`), every stripped texture is replaced by a **0-byte hardlink** to a single empty `.dummy` inode—0 bytes of payload and zero log spam without masking real errors.
-4. **Stateless, read-only, non-root, health-checked**: No SQLite database, no writable volumes required, built-in `HEALTHCHECK` verifying UDP `2759` is bound (whether sleeping or awake), `STOPSIGNAL SIGTERM` for clean shutdown.
-5. **Meaningful version tags**: Every build publishes `:latest`, `:<stk_version>` (e.g. `:1.5`), and an immutable sortable tag `:<stk_version>-<YYYYMMDD>.<rev_count>` (e.g. `:1.5-20261231.14`) alongside full OCI labels and startup version logging.
-6. **Verified by TDD & live `tcpdump` in CI**: Every push runs unit tests plus a live 2-AI race capturing UDP packets with `tcpdump` to prove zero IPv4 UDP packets exceed `1280` bytes or fragment.
+4. **Stateless, read-only, non-root, health-checked**: No SQLite database, no writable volumes required, built-in `HEALTHCHECK` verifying UDP `2759` is bound (whether sleeping or awake), `STOPSIGNAL SIGTERM` for clean shutdown, and automatic add-on symlinking when overriding `user:` / `HOME`.
+5. **Meaningful version tags**: Every build publishes `:latest`, `:<stk_version>` (e.g. `:1.5`), and an immutable sortable tag `:<stk_version>-<YYYYMMDD>.<rev_count>` (e.g. `:1.5-20261231.23`) alongside full OCI labels and startup version logging.
+6. **Verified by TDD & live `tcpdump` on native `amd64` + `arm64` runners**: Every push runs unit tests plus a live 2-AI race capturing UDP packets with `tcpdump` to prove zero IPv4 UDP packets exceed `1280` bytes or fragment.
 7. **Tracks upstream STK releases**: Daily GitHub Actions check opens a PR when `supertuxkart/stk-code` ships a new release.
 
 ## Quick Start
@@ -32,14 +32,17 @@ services:
     container_name: stk-server
     restart: unless-stopped
     read_only: true
+    network_mode: host
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 15s
     environment:
       - IDLE_TIMEOUT_SECONDS=3600
     tmpfs:
-      - /tmp
-      - /home/stk/.config/supertuxkart
-    ports:
-      - "2759:2759/udp"
-      - "2757:2757/udp"
+      - /tmp:rw,noexec,nosuid,size=64m
+      - /home/stk/.config/supertuxkart:rw,noexec,nosuid,size=16m
 ```
 
 ### Podman + systemd (Raspberry Pi / Linux server)

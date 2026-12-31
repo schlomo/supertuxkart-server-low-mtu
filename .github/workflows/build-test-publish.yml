@@ -64,7 +64,7 @@ jobs:
             runner: ubuntu-latest
             arch: amd64
           - platform: linux/arm64
-            runner: ubuntu-26.04-arm
+            runner: ubuntu-24.04-arm
             arch: arm64
     runs-on: ${{ matrix.runner }}
     steps:
@@ -82,11 +82,10 @@ jobs:
           tags: stk-server:test
           build-args: |
             STK_VERSION=${{ needs.prepare.outputs.stk_version }}
-            ENET_MTU=1200
             IMAGE_VERSION=${{ needs.prepare.outputs.image_version }}
           labels: |
             org.opencontainers.image.title=SuperTuxKart Low-MTU Headless LAN Server
-            org.opencontainers.image.description=Slim MTU-1200 patched headless SuperTuxKart LAN server with lazy on-demand sleep and instant LAN discovery
+            org.opencontainers.image.description=Slim low-MTU patched headless SuperTuxKart LAN server with lazy on-demand sleep and instant LAN discovery
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.version=${{ needs.prepare.outputs.image_version }}
             org.opencontainers.image.revision=${{ github.sha }}
@@ -125,11 +124,10 @@ jobs:
           outputs: type=image,name=ghcr.io/${{ github.repository }},push-by-digest=true,name-canonical=true,push=true
           build-args: |
             STK_VERSION=${{ needs.prepare.outputs.stk_version }}
-            ENET_MTU=1200
             IMAGE_VERSION=${{ needs.prepare.outputs.image_version }}
           labels: |
             org.opencontainers.image.title=SuperTuxKart Low-MTU Headless LAN Server
-            org.opencontainers.image.description=Slim MTU-1200 patched headless SuperTuxKart LAN server with lazy on-demand sleep and instant LAN discovery
+            org.opencontainers.image.description=Slim low-MTU patched headless SuperTuxKart LAN server with lazy on-demand sleep and instant LAN discovery
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.version=${{ needs.prepare.outputs.image_version }}
             org.opencontainers.image.revision=${{ github.sha }}

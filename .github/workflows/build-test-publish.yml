@@ -11,97 +11,182 @@ on:
         required: false
         type: string
 
+# Prevent older runs from finishing later and overwriting :latest.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
   packages: write
 
 jobs:
-  test:
+  prepare:
     runs-on: ubuntu-latest
     outputs:
       stk_version: ${{ steps.ver.outputs.stk_version }}
+      image_version: ${{ steps.ver.outputs.image_version }}
+      build_date: ${{ steps.ver.outputs.build_date }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history needed for monotonic git rev-list --count HEAD in image_version.
+          fetch-depth: 0
 
-      - name: Run static unit tests
+      - name: Run static & wrapper unit tests
         run: |
-          python3 -m unittest discover -s tests -p 'test_*.py' -v
+          python3 -W error -m unittest discover -s tests -p 'test_*.py' -v
           bash -n tests/test_server.sh
 
-      - name: Determine STK version
+      - name: Determine versions
         id: ver
         run: |
-          VER="${{ inputs.stk_version }}"
-          if [ -z "${VER}" ]; then
-            VER="$(tr -d '[:space:]' < STK_VERSION)"
+          STK_VER="${{ inputs.stk_version }}"
+          if [ -z "${STK_VER}" ]; then
+            STK_VER="$(tr -d '[:space:]' < STK_VERSION)"
           fi
-          echo "stk_version=${VER}" >> "$GITHUB_OUTPUT"
-          echo "Building STK version: ${VER}"
+          DATE_STAMP="$(date -u +%Y%m%d)"
+          REV_COUNT="$(git rev-list --count HEAD)"
+          IMG_VER="${STK_VER}-${DATE_STAMP}.${REV_COUNT}"
+          BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "stk_version=${STK_VER}" >> "$GITHUB_OUTPUT"
+          echo "image_version=${IMG_VER}" >> "$GITHUB_OUTPUT"
+          echo "build_date=${BUILD_DATE}" >> "$GITHUB_OUTPUT"
+          echo "Building STK ${STK_VER} -> image version ${IMG_VER}"
+
+  build-and-test:
+    needs: prepare
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+            arch: amd64
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - name: Build test image (linux/amd64)
-        uses: docker/build-push-action@v6
+      - name: Build native test image (${{ matrix.platform }})
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
-          platforms: linux/amd64
+          platforms: ${{ matrix.platform }}
           load: true
           tags: stk-server:test
           build-args: |
-            STK_VERSION=${{ steps.ver.outputs.stk_version }}
+            STK_VERSION=${{ needs.prepare.outputs.stk_version }}
             ENET_MTU=1200
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+            IMAGE_VERSION=${{ needs.prepare.outputs.image_version }}
+          labels: |
+            org.opencontainers.image.title=SuperTuxKart Low-MTU Headless LAN Server
+            org.opencontainers.image.description=Slim MTU-1200 patched headless SuperTuxKart LAN server with lazy on-demand sleep and instant LAN discovery
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.prepare.outputs.image_version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.created=${{ needs.prepare.outputs.build_date }}
+            org.opencontainers.image.licenses=GPL-3.0-or-later
+          cache-from: type=gha,scope=build-${{ matrix.arch }}
+          cache-to: type=gha,scope=build-${{ matrix.arch }},mode=max
 
       - name: Report image size
         run: |
-          docker images stk-server:test --format "Image size: {{.Size}}"
+          docker images stk-server:test --format "Image size (${{ matrix.platform }}): {{.Size}}"
 
       - name: Install tcpdump
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tcpdump
 
-      - name: Run live race & MTU packet-size test
+      - name: Run live race & MTU packet-size test (${{ matrix.platform }})
         run: |
           chmod +x tests/test_server.sh
           sudo ./tests/test_server.sh stk-server:test
 
-  publish:
-    needs: test
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
       - name: Log in to GHCR
-        uses: docker/login-action@v3
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push multi-arch image
-        uses: docker/build-push-action@v6
+      - name: Push per-arch image by digest (${{ matrix.platform }})
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: |
-            ghcr.io/${{ github.repository }}:latest
-            ghcr.io/${{ github.repository }}:${{ needs.test.outputs.stk_version }}
-            ghcr.io/${{ github.repository }}:${{ needs.test.outputs.stk_version }}-mtu1200
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=ghcr.io/${{ github.repository }},push-by-digest=true,name-canonical=true,push=true
           build-args: |
-            STK_VERSION=${{ needs.test.outputs.stk_version }}
+            STK_VERSION=${{ needs.prepare.outputs.stk_version }}
             ENET_MTU=1200
+            IMAGE_VERSION=${{ needs.prepare.outputs.image_version }}
           labels: |
+            org.opencontainers.image.title=SuperTuxKart Low-MTU Headless LAN Server
+            org.opencontainers.image.description=Slim MTU-1200 patched headless SuperTuxKart LAN server with lazy on-demand sleep and instant LAN discovery
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
-            org.opencontainers.image.version=${{ needs.test.outputs.stk_version }}
-            org.opencontainers.image.description=Slim MTU-1200 patched headless SuperTuxKart LAN server for low-MTU VPNs
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+            org.opencontainers.image.version=${{ needs.prepare.outputs.image_version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.created=${{ needs.prepare.outputs.build_date }}
+            org.opencontainers.image.licenses=GPL-3.0-or-later
+          cache-from: type=gha,scope=build-${{ matrix.arch }}
+
+      - name: Export image digest
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        run: |
+          mkdir -p /tmp/digests
+          digest="${{ steps.push.outputs.digest }}"
+          touch "/tmp/digests/${digest#sha256:}"
+
+      - name: Upload digest artifact
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digests-${{ matrix.arch }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  merge:
+    needs: [prepare, build-and-test]
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download digest artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: /tmp/digests
+          pattern: digests-*
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create and push multi-arch manifest list
+        working-directory: /tmp/digests
+        run: |
+          REPO="ghcr.io/${{ github.repository }}"
+          STK_VER="${{ needs.prepare.outputs.stk_version }}"
+          IMG_VER="${{ needs.prepare.outputs.image_version }}"
+          docker buildx imagetools create \
+            -t "${REPO}:latest" \
+            -t "${REPO}:${STK_VER}" \
+            -t "${REPO}:${IMG_VER}" \
+            $(printf "${REPO}@sha256:%s " *)
+
+      - name: Inspect published manifest
+        run: |
+          docker buildx imagetools inspect "ghcr.io/${{ github.repository }}:${{ needs.prepare.outputs.image_version }}"

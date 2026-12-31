@@ -306,10 +306,50 @@ def run_server_until_idle(
             proc.stdout.close()
 
 
+def link_baked_addons(
+    baked_dir: str = "/home/stk/.local/share/supertuxkart/addons",
+    home_dir: str | None = None,
+    xdg_data_home: str | None = None,
+) -> list[str]:
+    """Expose baked-in add-ons when running with an alternate HOME (e.g. --user 65534 -e HOME=/tmp)."""
+    if not os.path.isdir(baked_dir):
+        return []
+    data_home = (
+        xdg_data_home
+        if xdg_data_home is not None
+        else os.environ.get("XDG_DATA_HOME", "")
+    )
+    if not data_home:
+        home = home_dir if home_dir is not None else os.environ.get("HOME", "")
+        if not home:
+            return []
+        data_home = os.path.join(home, ".local", "share")
+    user_addons = os.path.join(data_home, "supertuxkart", "addons")
+    if os.path.realpath(user_addons) == os.path.realpath(baked_dir):
+        return []
+
+    linked: list[str] = []
+    for sub in ("tracks", "karts"):
+        src = os.path.join(baked_dir, sub)
+        dst = os.path.join(user_addons, sub)
+        if os.path.isdir(src) and not os.path.lexists(dst):
+            try:
+                os.makedirs(user_addons, exist_ok=True)
+                os.symlink(src, dst)
+                linked.append(sub)
+            except OSError:
+                pass
+    return linked
+
+
 def main(argv: list[str]) -> int:
     stk_bin = os.environ.get("STK_BIN", "/opt/stk/bin/supertuxkart")
     idle_timeout = float(os.environ.get("IDLE_TIMEOUT_SECONDS", "3600"))
     cmd = [stk_bin, *argv[1:]]
+
+    linked = link_baked_addons()
+    if linked:
+        print(f"[lazy-wrapper] Linked baked add-ons into active HOME: {', '.join(linked)}", flush=True)
 
     # Non-server invocations (e.g. --connect-now AI test client) or disabled lazy mode
     if idle_timeout <= 0 or any(a.startswith("--connect-now") for a in argv[1:]):

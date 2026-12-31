@@ -148,6 +148,26 @@ class TestLazyWrapper(unittest.TestCase):
         self.assertGreaterEqual(elapsed, 1.9)
         self.assertLess(elapsed, 5.0)
 
+    def test_link_baked_addons_for_alternate_home(self) -> None:
+        import os
+        import tempfile
+
+        mod = load_wrapper()
+        with tempfile.TemporaryDirectory() as tmp:
+            baked = Path(tmp) / "baked_addons"
+            (baked / "tracks" / "hacienda--edit-_1").mkdir(parents=True)
+            alt_home = Path(tmp) / "alt_home"
+            alt_home.mkdir()
+            linked = mod.link_baked_addons(
+                baked_dir=str(baked),
+                home_dir=str(alt_home),
+                xdg_data_home="",
+            )
+            self.assertEqual(linked, ["tracks"])
+            dst = alt_home / ".local" / "share" / "supertuxkart" / "addons" / "tracks"
+            self.assertTrue(os.path.islink(dst))
+            self.assertTrue((dst / "hacienda--edit-_1").is_dir())
+
 
 if __name__ == "__main__":
     unittest.main()

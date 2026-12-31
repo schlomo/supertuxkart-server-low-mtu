@@ -12,3 +12,5 @@
 # Examples:
 # tracks/old-hacienda
 # tracks/drawing-hacienda_1
+
+tracks/hacienda--edit-_1

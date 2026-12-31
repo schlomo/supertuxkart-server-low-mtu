@@ -2,24 +2,28 @@
 
 A slim, stateless, MTU-patched headless [SuperTuxKart](https://supertuxkart.net/) LAN server image (`linux/amd64`, `linux/arm64`) published to `ghcr.io/schlomo/supertuxkart-server-low-mtu`.
 
-## Intent & Problem Solved
+## Why This Image Exists
 
-Stock SuperTuxKart bundles ENet with a hardcoded `ENET_HOST_DEFAULT_MTU = 1400`. When a race starts, the server sends a ~1463-byte packet whose first ENet fragment (~1400 bytes) exceeds the 1280-byte tunnel MTU of VPNs like **Cloudflare Zero Trust (WARP)**. Because Cloudflare's edge UDP proxy drops fragmented/oversized inner UDP packets, remote players connect to the lobby and then time out the moment the race starts (see [supertuxkart/stk-code#5615](https://github.com/supertuxkart/stk-code/issues/5615)).
+Stock SuperTuxKart bundles ENet with a hardcoded `ENET_HOST_DEFAULT_MTU = 1400`. When a race starts, the server sends a ~1463-byte packet whose first ENet fragment (~1400 bytes) exceeds the 1280-byte tunnel MTU of VPNs like **Cloudflare Zero Trust (WARP)**, WireGuard, or IPv6-encapsulated tunnels. Because edge UDP proxies like Cloudflare WARP drop fragmented or oversized inner UDP packets, remote players join the lobby and then time out the moment the race starts (see [supertuxkart/stk-code#5615](https://github.com/supertuxkart/stk-code/issues/5615)).
 
-## Design Goals
+## Key Features
 
-1. **100% stock clients**: Family members play on unmanaged Android phones and Chromebooks. Patching `ENET_HOST_DEFAULT_MTU` to `1200` on the **server alone** works with unmodified Play Store / desktop clients because ENet negotiates `peer->mtu` down during connection setup.
-2. **Lazy on-demand sleep (zero packet proxying)**: A tiny wrapper binds UDP `2759`/`2757` while idle, immediately releases the ports and launches `supertuxkart` on the first packet (so STK handles all race networking directly), and stops STK after 1 hour with 0 connected players (`IDLE_TIMEOUT_SECONDS=3600`; set `0` to keep always-on).
-3. **Zero-config, stateless, read-only**: Safe to run on a Synology NAS (`schapnas`) alongside an existing `cloudflared` tunnel—no database, no writable state, ~60 MB RAM.
-3. **Slim image**: Compiled with `-DSERVER_ONLY=ON` and stripped of client-only audio, textures, shaders, skins, fonts, and translations.
-4. **Verified by TDD in CI**: Every build runs static config tests plus a live 2-AI race with `tcpdump` asserting zero IPv4 UDP packets exceed `1280` bytes or fragment.
-5. **Tracks upstream releases**: Daily GitHub Actions check opens a PR when `supertuxkart/stk-code` ships a new release.
+1. **Works with 100% stock clients**: Patching `ENET_HOST_DEFAULT_MTU` to `1200` on the **server alone** fixes unmodified Play Store Android, Chromebook, and desktop clients because ENet negotiates `peer->mtu` down during connection setup.
+2. **Zero-copy lazy on-demand sleep + instant LAN discovery**:
+   - While idle, a tiny Python wrapper binds UDP `2759` (game) and `2757` (LAN discovery) using ~0% CPU and ~15 MB RAM.
+   - When a client opens *Find Server* (which only waits 1 second for LAN replies), the wrapper **immediately replies** (< 5 ms) with a valid STK 1.5 discovery response built from `server_config.xml`, closes its sockets, and launches `supertuxkart` in parallel. The server shows up on the **very first refresh**, and once awake, STK handles 100% of UDP packets directly with zero proxying overhead.
+   - After 1 hour with 0 connected players (`IDLE_TIMEOUT_SECONDS=3600`; set `0` for always-on), the wrapper stops STK and goes back to sleep.
+3. **Slim image with natively quiet logs (0-byte texture hardlinks)**:
+   - Compiled with `-DSERVER_ONLY=ON` and stripped of client-only audio, shaders, and translations (~359 MB).
+   - Instead of deleting `.png`/`.jpg`/`.webp` textures (which triggers ~1,000 missing-texture startup errors because STK's `FileManager::searchTexture()` checks filename existence before creating a `ServerDummyTexture`), every stripped texture is replaced by a **0-byte hardlink** to a single empty `.dummy` inode—0 bytes of payload and zero log spam without masking real errors.
+4. **Stateless, read-only, non-root, health-checked**: No SQLite database, no writable volumes required, built-in `HEALTHCHECK` verifying UDP `2759` is bound (whether sleeping or awake), `STOPSIGNAL SIGTERM` for clean shutdown.
+5. **Meaningful version tags**: Every build publishes `:latest`, `:<stk_version>` (e.g. `:1.5`), and an immutable sortable tag `:<stk_version>-<YYYYMMDD>.<rev_count>` (e.g. `:1.5-20261231.14`) alongside full OCI labels and startup version logging.
+6. **Verified by TDD & live `tcpdump` in CI**: Every push runs unit tests plus a live 2-AI race capturing UDP packets with `tcpdump` to prove zero IPv4 UDP packets exceed `1280` bytes or fragment.
+7. **Tracks upstream STK releases**: Daily GitHub Actions check opens a PR when `supertuxkart/stk-code` ships a new release.
 
-## Usage Context (`schapnas:2759`)
+## Quick Start
 
-Designed for a private family LAN server hosted on a Synology NAS already connected via `cloudflared` private networking:
-- **At home (LAN)** and **remote (DE / IL over Cloudflare WARP CGNAT)**: everyone connects to `schapnas:2759` (*Online → Enter server address*).
-- **Access control**: Handled by Cloudflare Zero Trust enrollment, so the STK server itself requires no password.
+### Docker Compose
 
 ```yaml
 services:
@@ -38,18 +42,56 @@ services:
       - "2757:2757/udp"
 ```
 
+### Podman + systemd (Raspberry Pi / Linux server)
+
+```ini
+[Unit]
+Description=SuperTuxKart Low-MTU LAN Server
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+Restart=on-failure
+RestartSec=5s
+TimeoutStartSec=300
+TimeoutStopSec=30
+
+ExecStartPre=-podman rm -f stk-server
+ExecStartPre=-podman pull ghcr.io/schlomo/supertuxkart-server-low-mtu:latest
+ExecStart=podman run --rm \
+  --name stk-server \
+  --log-driver=none \
+  --network=host \
+  --read-only \
+  --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+  --tmpfs /home/stk/.config/supertuxkart:rw,noexec,nosuid,size=16m \
+  --cap-drop=ALL \
+  --security-opt=no-new-privileges \
+  ghcr.io/schlomo/supertuxkart-server-low-mtu:latest
+ExecStop=-podman stop -t 10 stk-server
+
+[Install]
+WantedBy=multi-user.target
+```
+
 Mount a custom file over `/etc/stk/server_config.xml:ro` only if you want to override defaults.
+
+## Connecting Clients
+
+- **On the same LAN**: Open *Online → LAN → Find Server* — the server wakes and appears on the first refresh.
+- **Remote over VPN (e.g. Cloudflare WARP / Tailscale / WireGuard)**: Open *Online → LAN → Enter server address* and enter `<host>:2759`. Access control is delegated to your VPN, so no in-game password is required.
 
 ## Key `server_config.xml` Settings
 
 | Setting | Value | Why |
 | :--- | :--- | :--- |
 | `wan-server` | `false` | Private LAN mode; no dependency on `online.supertuxkart.net` or public server list. |
-| `private-server-password` | `""` | No in-game password; access is gated by Cloudflare Zero Trust / LAN. |
-| `owner-less` / `server-configurable` | `false` / `true` | First player in the lobby becomes owner and picks game mode & difficulty in STK's normal UI. |
+| `private-server-password` | `""` | No in-game password; access is gated by VPN / LAN. |
+| `owner-less` / `server-configurable` | `false` / `true` | First player in the lobby becomes owner and picks game mode & difficulty in STK's UI. |
 | `official-tracks-threshold` | `0.7` | Stock Android APKs omit some official tracks; higher values silently reject Android players. |
 | `ipv6-connection` | `false` | Keeps traffic on IPv4 (WARP drops inner IPv6 fragments; CGNAT path is IPv4). Binary still compiles with `USE_IPV6=ON` for custom configs. |
-| `high-ping-workaround` | `true` | Keeps cross-region play (e.g. DE ↔ IL, ~60–75 ms) smooth. |
+| `high-ping-workaround` | `true` | Keeps cross-region play (e.g. 60–80 ms RTT) smooth. |
 | `sql-management` | `false` | Keeps the container fully stateless and read-only. |
 
 ## Adding Add-Ons (One-Line Change)
@@ -64,13 +106,13 @@ tracks/old-hacienda
 tracks/my-track https://example.com/my-track.zip
 ```
 
-### How to find the right `<type>/<id>` to put in `addons.txt`
-1. **From the STK Add-ons catalog XML**: Open `https://online.supertuxkart.net/dl/xml/online_assets.xml`, search for the track/arena/kart name, and copy its `id="..."` attribute (and optionally its `file="..."` zip URL).
-2. **From the STK website**: On `https://online.supertuxkart.net/addons.php?type=tracks&name=<id>`, the `name=` query parameter is the `<id>` (`type` is `tracks`, `arenas`, or `karts`).
-3. **From an already-installed STK client**: Check your local add-ons folder (`~/Library/Application Support/SuperTuxKart/Addons/tracks/` on macOS, `~/.local/share/supertuxkart/addons/tracks/` on Linux)—each subfolder name is the exact `<id>`.
+### How to find `<type>/<id>` for `addons.txt`
+1. **STK Add-ons catalog XML**: Open `https://online.supertuxkart.net/dl/xml/online_assets.xml`, search for the track/arena/kart name, and copy its `id="..."` attribute (and optionally its `file="..."` zip URL).
+2. **STK website**: On `https://online.supertuxkart.net/addons.php?type=tracks&name=<id>`, the `name=` query parameter is `<id>` (`type` is `tracks`, `arenas`, or `karts`).
+3. **Installed STK client**: Check your local add-ons folder (`~/Library/Application Support/SuperTuxKart/Addons/tracks/` on macOS, `~/.local/share/supertuxkart/addons/tracks/` on Linux)—each subfolder name is the exact `<id>`.
 
 > **Note**: STK servers do not push add-on files to clients—every player must also install the add-on in their own STK client (*Add-ons* menu) to vote for and race on it.
 
 ---
 
-*Initial repository setup authored with Gemini (AI assistant).*
+*Authored with Gemini (AI assistant).*

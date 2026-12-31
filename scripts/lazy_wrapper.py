@@ -8,9 +8,8 @@ response so the server shows up on the client's Find Server screen on the
 very first refresh while `supertuxkart` boots in parallel.
 Then immediately closes its sockets and launches `supertuxkart` so STK
 handles all networking directly with zero packet proxying overhead.
-Monitors STK's stdout for peer count (`There are now N peers.`), filters
-harmless stripped-asset texture/audio noise when LOG_FILTER=1 (default),
-and stops STK once 0 peers have been connected for IDLE_TIMEOUT_SECONDS.
+Monitors STK's stdout for peer count (`There are now N peers.`) and stops
+STK once 0 peers have been connected for IDLE_TIMEOUT_SECONDS.
 """
 
 from __future__ import annotations
@@ -30,29 +29,11 @@ from typing import Any, Callable
 
 PEER_RE = re.compile(r"There are now (\d+) peers\.")
 
-# Harmless warnings/errors caused by stripping binary textures & audio from the slim image.
-ASSET_NOISE_RE = re.compile(
-    r"(?:"
-    r"STKTexManager:"
-    r"|Material:\s+Cannot determine texture full path:"
-    r"|material:\s+Cannot find texture"
-    r"|Engine::addLoadingIcon:\s+Given NULL icon"
-    r"|SFXManager:"
-    r"|SFXBuffer:"
-    r"|music_information:"
-    r")"
-)
-
 
 def parse_peer_count(line: str) -> int | None:
     """Extract peer count from an STKHost log line, or return None."""
     m = PEER_RE.search(line)
     return int(m.group(1)) if m else None
-
-
-def is_asset_noise(line: str) -> bool:
-    """Return True if a log line is harmless missing-texture/audio spam."""
-    return bool(ASSET_NOISE_RE.search(line))
 
 
 def encode_stk_string(value: str) -> bytes:
@@ -245,19 +226,11 @@ def terminate_process(proc: subprocess.Popen[Any], grace_seconds: float = 5.0) -
         proc.wait(timeout=5.0)
 
 
-def _emit_line(line: str, filter_noise: bool) -> None:
-    if filter_noise and is_asset_noise(line):
-        return
-    sys.stdout.write(line)
-    sys.stdout.flush()
-
-
 def run_server_until_idle(
     cmd: list[str],
     idle_timeout: float,
     should_stop: Callable[[], bool] = lambda: False,
     clock: Callable[[], float] = time.monotonic,
-    filter_noise: bool = True,
 ) -> str:
     """Launch STK, stream logs, and stop it after `idle_timeout` seconds at 0 peers."""
     print(f"[lazy-wrapper] Starting STK: {' '.join(cmd)}", flush=True)
@@ -276,7 +249,8 @@ def run_server_until_idle(
     def process_line(raw_line: bytes) -> None:
         nonlocal peers, zero_since
         line = raw_line.decode("utf-8", errors="replace")
-        _emit_line(line, filter_noise)
+        sys.stdout.write(line)
+        sys.stdout.flush()
         new_peers = parse_peer_count(line)
         if new_peers is not None:
             peers = new_peers
@@ -316,7 +290,6 @@ def run_server_until_idle(
                     print(f"[lazy-wrapper] STK exited with code {proc.returncode}.", flush=True)
                     return "exited"
             elif proc.poll() is not None:
-                # Drain any final bytes before reporting exit
                 while True:
                     r, _, _ = select.select([fd], [], [], 0)
                     if not r or not drain_available():
@@ -344,12 +317,20 @@ def run_server_until_idle(
 def main(argv: list[str]) -> int:
     stk_bin = os.environ.get("STK_BIN", "/opt/stk/bin/supertuxkart")
     idle_timeout = float(os.environ.get("IDLE_TIMEOUT_SECONDS", "3600"))
-    filter_noise = os.environ.get("LOG_FILTER", "1").strip().lower() not in ("0", "false", "no")
     cmd = [stk_bin, *argv[1:]]
 
     # Non-server invocations (e.g. --connect-now AI test client) or disabled lazy mode
     if idle_timeout <= 0 or any(a.startswith("--connect-now") for a in argv[1:]):
         os.execv(stk_bin, cmd)
+
+    img_ver = os.environ.get("IMAGE_VERSION", "dev")
+    stk_ver = os.environ.get("STK_VERSION", "unknown")
+    enet_mtu = os.environ.get("ENET_MTU", "1200")
+    print(
+        f"[lazy-wrapper] supertuxkart-server-low-mtu {img_ver} "
+        f"(STK {stk_ver}, ENet MTU {enet_mtu}, idle timeout {idle_timeout:.0f}s)",
+        flush=True,
+    )
 
     default_port = int(os.environ.get("STK_PORT", "2759"))
     ports = parse_ports(
@@ -382,7 +363,6 @@ def main(argv: list[str]) -> int:
             cmd,
             idle_timeout=idle_timeout,
             should_stop=lambda: stop,
-            filter_noise=filter_noise,
         )
         if reason == "signal":
             break

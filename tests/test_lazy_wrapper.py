@@ -83,7 +83,6 @@ class TestLazyWrapper(unittest.TestCase):
         t.join(timeout=3.0)
 
         self.assertEqual(result, [port])
-        # Verify exact STK 1.5 wire format
         version = struct.unpack(">I", reply[:4])[0]
         self.assertEqual(version, 6)
         name_len = reply[4]
@@ -93,8 +92,10 @@ class TestLazyWrapper(unittest.TestCase):
         max_p, cur_p, srv_port, diff, mode, has_pw, started, track_len = struct.unpack(
             ">BBHBBBBB", tail
         )
-        self.assertEqual((max_p, cur_p, srv_port, diff, mode, has_pw, started, track_len),
-                         (8, 0, 2759, 1, 3, 0, 0, 0))
+        self.assertEqual(
+            (max_p, cur_p, srv_port, diff, mode, has_pw, started, track_len),
+            (8, 0, 2759, 1, 3, 0, 0, 0),
+        )
 
         # Socket MUST be closed so STK can bind the exact same port immediately
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as check:
@@ -121,24 +122,15 @@ class TestLazyWrapper(unittest.TestCase):
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as check:
             check.bind(("127.0.0.1", port))
 
-    def test_asset_noise_filter(self) -> None:
+    def test_run_server_handles_burst_lines_and_sleeps_when_empty(self) -> None:
         mod = load_wrapper()
-        self.assertTrue(mod.is_asset_noise("[error  ] STKTexManager: Failed to load wheel.png.\n"))
-        self.assertTrue(mod.is_asset_noise("[warn   ] Material: Cannot determine texture full path: x.png\n"))
-        self.assertTrue(mod.is_asset_noise("[error  ] material: Cannot find texture 'icon-banana.png'.\n"))
-        self.assertTrue(mod.is_asset_noise("[warn   ] Engine::addLoadingIcon: Given NULL icon\n"))
-        self.assertFalse(mod.is_asset_noise("Thu Dec 31 [info   ] STKHost: Listening has been started.\n"))
-        self.assertFalse(mod.is_asset_noise("Thu Dec 31 [info   ] ServerLobby: New player Elichka\n"))
-        self.assertFalse(mod.is_asset_noise("[fatal  ] STKHost: Failed to bind socket.\n"))
-
-    def test_run_server_filters_noise_and_sleeps_when_empty(self) -> None:
-        mod = load_wrapper()
+        # Write two lines in a single write() to ensure unbuffered os.read() never strands lines
         fake_stk = (
-            "import time, sys; "
-            "print('[error  ] STKTexManager: Failed to load tux.png.', flush=True); "
-            "print('STKHost: 127.0.0.1:9999 has just connected. There are now 1 peers.', flush=True); "
+            "import os, time; "
+            "os.write(1, b'STKHost: Listening has been started.\\n"
+            "STKHost: 127.0.0.1:9999 has just connected. There are now 1 peers.\\n'); "
             "time.sleep(1.2); "
-            "print('STKHost: 127.0.0.1:9999 has just disconnected. There are now 0 peers.', flush=True); "
+            "os.write(1, b'STKHost: 127.0.0.1:9999 has just disconnected. There are now 0 peers.\\n'); "
             "time.sleep(30)"
         )
         buf = io.StringIO()
@@ -147,13 +139,10 @@ class TestLazyWrapper(unittest.TestCase):
             reason = mod.run_server_until_idle(
                 [sys.executable, "-u", "-c", fake_stk],
                 idle_timeout=0.8,
-                filter_noise=True,
             )
         elapsed = time.monotonic() - t0
-        out = buf.getvalue()
-        child_out = "\n".join(out.splitlines()[1:])
+        child_out = "\n".join(buf.getvalue().splitlines()[1:])
         self.assertEqual(reason, "idle_timeout")
-        self.assertNotIn("STKTexManager", child_out)
         self.assertIn("There are now 1 peers.", child_out)
         self.assertIn("There are now 0 peers.", child_out)
         self.assertGreaterEqual(elapsed, 1.9)

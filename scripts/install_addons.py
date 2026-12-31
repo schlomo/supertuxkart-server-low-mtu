@@ -16,7 +16,8 @@ ASSETS_XML_URL = os.environ.get(
     "STK_ASSETS_XML_URL",
     "https://online.supertuxkart.net/dl/xml/online_assets.xml",
 )
-STRIP_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".ogg", ".opus", ".wav"}
+AUDIO_EXTENSIONS = {".ogg", ".opus", ".wav", ".mp3"}
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
 VALID_TYPES = {"tracks", "arenas", "karts"}
 
 
@@ -60,12 +61,22 @@ def load_catalog(url: str) -> dict[tuple[str, str], str]:
     return catalog
 
 
+def _safe_extract(zf: zipfile.ZipFile, target_dir: Path) -> None:
+    """Extract zip members while rejecting path traversal (Zip Slip)."""
+    root = target_dir.resolve()
+    for info in zf.infolist():
+        dest = (target_dir / info.filename).resolve()
+        if root != dest and root not in dest.parents:
+            raise RuntimeError(f"Unsafe path in add-on archive: {info.filename!r}")
+    zf.extractall(target_dir)
+
+
 def install_zip(zip_path: Path, target_dir: Path, addon_type: str) -> None:
     if target_dir.exists():
         shutil.rmtree(target_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(zip_path, "r") as zf:
-        zf.extractall(target_dir)
+        _safe_extract(zf, target_dir)
 
     # Flatten single top-level directory if zip wrapped files inside one folder
     children = [p for p in target_dir.iterdir() if p.name != "__MACOSX"]
@@ -81,10 +92,21 @@ def install_zip(zip_path: Path, target_dir: Path, addon_type: str) -> None:
             f"Installed add-on at {target_dir} is missing required {expected_xml}"
         )
 
-    # Strip client-only media files to keep the headless server image slim
+    # Slim add-on: delete audio files and replace textures with 0-byte hardlinks
+    # so SERVER_ONLY builds see the filenames without missing-texture log errors.
+    dummy: Path | None = None
     for f in target_dir.rglob("*"):
-        if f.is_file() and f.suffix.lower() in STRIP_EXTENSIONS:
+        if not f.is_file():
+            continue
+        ext = f.suffix.lower()
+        if ext in AUDIO_EXTENSIONS:
             f.unlink()
+        elif ext in IMAGE_EXTENSIONS:
+            if dummy is None:
+                dummy = target_dir / ".dummy"
+                dummy.write_bytes(b"")
+            f.unlink()
+            os.link(dummy, f)
 
 
 def main(argv: list[str]) -> int:

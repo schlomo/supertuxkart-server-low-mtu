@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import importlib.util
-import re
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
@@ -41,7 +40,7 @@ class TestRepoInvariants(unittest.TestCase):
         self.assertEqual(values.get("sql-management"), "false")
         self.assertLessEqual(float(values["official-tracks-threshold"]), 0.7)
 
-    def test_dockerfile_forces_bundled_enet_and_patches_mtu(self) -> None:
+    def test_dockerfile_invariants(self) -> None:
         df = (ROOT / "Dockerfile").read_text(encoding="utf-8")
         self.assertIn("-DSERVER_ONLY=ON", df)
         self.assertIn("-DUSE_SYSTEM_ENET=OFF", df)
@@ -49,6 +48,11 @@ class TestRepoInvariants(unittest.TestCase):
         self.assertIn("install_addons.py", df)
         self.assertIn("lazy_wrapper.py", df)
         self.assertIn("IDLE_TIMEOUT_SECONDS=3600", df)
+        self.assertIn("IMAGE_VERSION=", df)
+        self.assertIn("STOPSIGNAL SIGTERM", df)
+        self.assertIn("HEALTHCHECK", df)
+        # 0-byte hardlinks keep SERVER_ONLY texture lookup quiet without payload bloat
+        self.assertIn('ln -f "${DUMMY}"', df)
 
     def test_compose_does_not_mask_baked_addons(self) -> None:
         lines = [
@@ -82,19 +86,34 @@ class TestRepoInvariants(unittest.TestCase):
                 ],
             )
 
-            # Verify zip flattening + media stripping + track.xml validation
+            # Verify zip flattening + 0-byte texture hardlink + audio deletion + track.xml check
             zpath = tmp_path / "demo.zip"
             with zipfile.ZipFile(zpath, "w") as zf:
                 zf.writestr("wrapped/track.xml", "<track/>")
                 zf.writestr("wrapped/quads.xml", "<quads/>")
-                zf.writestr("wrapped/preview.png", b"png")
-                zf.writestr("wrapped/bgm.ogg", b"ogg")
+                zf.writestr("wrapped/preview.png", b"png-bytes-here")
+                zf.writestr("wrapped/bgm.ogg", b"ogg-bytes-here")
             out_dir = tmp_path / "out"
             mod.install_zip(zpath, out_dir, "tracks")
             self.assertTrue((out_dir / "track.xml").is_file())
             self.assertTrue((out_dir / "quads.xml").is_file())
-            self.assertFalse((out_dir / "preview.png").exists())
+            self.assertTrue((out_dir / "preview.png").is_file())
+            self.assertEqual((out_dir / "preview.png").stat().st_size, 0)
+            self.assertEqual(
+                (out_dir / "preview.png").stat().st_ino,
+                (out_dir / ".dummy").stat().st_ino,
+            )
             self.assertFalse((out_dir / "bgm.ogg").exists())
+
+    def test_install_addons_rejects_zip_slip(self) -> None:
+        mod = load_install_addons()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            zpath = tmp_path / "evil.zip"
+            with zipfile.ZipFile(zpath, "w") as zf:
+                zf.writestr("../escape.txt", b"nope")
+            with self.assertRaises(RuntimeError):
+                mod.install_zip(zpath, tmp_path / "out", "tracks")
 
     def test_install_addons_rejects_invalid_type(self) -> None:
         mod = load_install_addons()

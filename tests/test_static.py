@@ -45,6 +45,7 @@ class TestRepoInvariants(unittest.TestCase):
         self.assertIn("-DSERVER_ONLY=ON", df)
         self.assertIn("-DUSE_SYSTEM_ENET=OFF", df)
         self.assertIn("ENET_HOST_DEFAULT_MTU", df)
+        self.assertIn("if (mtu > host -> mtu)", df)
         self.assertIn("install_addons.py", df)
         self.assertIn("lazy_wrapper.py", df)
         self.assertIn("IDLE_TIMEOUT_SECONDS=3600", df)

@@ -19,15 +19,14 @@ import re
 import select
 import signal
 import socket
-import struct
 import subprocess
 import sys
 import time
-import xml.etree.ElementTree as ET
-from pathlib import Path
 from typing import Any, Callable
 
 PEER_RE = re.compile(r"There are now (\d+) peers\.")
+XML_ROOT_VER_RE = re.compile(r'<server-config\b[^>]*\bversion="(\d+)"')
+XML_TAG_VAL_RE = re.compile(r'<([a-z0-9-]+)\b[^>]*\bvalue="([^"]*)"')
 
 
 def parse_peer_count(line: str) -> int | None:
@@ -66,7 +65,7 @@ def load_server_metadata(
     config_path: str | None,
     default_port: int = 2759,
 ) -> dict[str, Any]:
-    """Read LAN discovery fields from STK's server_config.xml with safe defaults."""
+    """Read LAN discovery fields from STK's server_config.xml (python3-minimal safe)."""
     meta: dict[str, Any] = {
         "version": 6,
         "name": "Family STK Server",
@@ -76,65 +75,58 @@ def load_server_metadata(
         "mode": 3,
         "has_password": False,
     }
-    if not config_path or not Path(config_path).is_file():
+    if not config_path or not os.path.isfile(config_path):
         return meta
     try:
-        root = ET.parse(config_path).getroot()
-    except (ET.ParseError, OSError):
+        with open(config_path, encoding="utf-8") as fh:
+            text = fh.read()
+    except OSError:
         return meta
 
-    def get_val(tag: str) -> str | None:
-        elem = root.find(tag)
-        return elem.attrib.get("value") if elem is not None else None
+    m_ver = XML_ROOT_VER_RE.search(text)
+    if m_ver:
+        meta["version"] = int(m_ver.group(1))
 
-    if "version" in root.attrib:
-        try:
-            meta["version"] = int(root.attrib["version"])
-        except ValueError:
-            pass
-    name = get_val("server-name")
-    if name:
-        meta["name"] = name
+    values = dict(XML_TAG_VAL_RE.findall(text))
+    if values.get("server-name"):
+        meta["name"] = values["server-name"]
     for xml_tag, key in (
         ("server-max-players", "max_players"),
         ("server-port", "port"),
         ("server-difficulty", "difficulty"),
         ("server-mode", "mode"),
     ):
-        raw = get_val(xml_tag)
+        raw = values.get(xml_tag)
         if raw is not None:
             try:
                 meta[key] = int(raw)
             except ValueError:
                 pass
-    pw = get_val("private-server-password")
-    if pw is not None:
-        meta["has_password"] = bool(pw)
+    if "private-server-password" in values:
+        meta["has_password"] = bool(values["private-server-password"])
     return meta
 
 
 def build_lan_discovery_reply(meta: dict[str, Any]) -> bytes:
     """Build a raw UDP reply matching STKHost::handleDirectSocketRequest (STK 1.5)."""
     return (
-        struct.pack(">I", int(meta["version"]))
+        int(meta["version"]).to_bytes(4, "big")
         + encode_stk_string(str(meta["name"]))
-        + struct.pack(
-            ">BBHBBBB",
-            int(meta["max_players"]) & 0xFF,
-            0,  # current players while waking
-            int(meta["port"]) & 0xFFFF,
+        + bytes([int(meta["max_players"]) & 0xFF, 0])
+        + (int(meta["port"]) & 0xFFFF).to_bytes(2, "big")
+        + bytes([
             int(meta["difficulty"]) & 0xFF,
             int(meta["mode"]) & 0xFF,
             1 if meta.get("has_password") else 0,
             0,  # game_started = 0 (WAITING_FOR_START_GAME)
-        )
+        ])
         + encode_stk_string("")  # current_track
     )
 
 
 def build_port_reply(port: int) -> bytes:
     """Build a raw UDP reply for STK's `stk-server-port` query."""
-    return struct.pack(">H", int(port) & 0xFFFF)
+    return (int(port) & 0xFFFF).to_bytes(2, "big")
 
 
 def parse_ports(port_str: str, discovery_str: str) -> list[int]:

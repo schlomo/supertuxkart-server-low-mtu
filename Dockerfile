@@ -80,7 +80,7 @@ RUN set -eux; \
     : > "${DUMMY}"; \
     find "${DATA_DIR}" -type f \( \
       -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.webp' \
-    \) -exec ln -f "${DUMMY}" {} +
+    \) -exec ln -f "${DUMMY}" {} \;
 
 # Bake declared add-ons into /opt/stk-addons (copied into /home/stk/.local/share/supertuxkart/addons)
 COPY addons.txt /tmp/addons.txt
